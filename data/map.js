@@ -1,6 +1,6 @@
 // Downtown on a tile grid. Values are world pixels: [x, y, width, height]
-export const TILE = 120, ORIGIN = 120, LINES = [0, 5, 10, 15, 20];
-const SIZE = 21 * TILE, at = i => ORIGIN + i * TILE;
+export const TILE = 120, ORIGIN = 120, LINES = Array.from({ length: 11 }, (_, i) => i * 5);
+const SIZE = 51 * TILE, at = i => ORIGIN + i * TILE;
 
 // Model footprints [width, depth] in model units
 const FOOT = { a: [.88,.94], b: [.97,.94], c: [.88,1.09], d: [.84,.9], e: [1.64,1.01], f: [.84,1.03], g: [.97,.92],
@@ -14,8 +14,8 @@ const NAMED = { "0,1,0": "Rented house", "1,1,0": "Taxi rank", "2,2,1": "Garage"
 
 const buildings = [];
 let low = 0, tall = 0;
-for (let col = 0; col < 4; col++) for (let row = 0; row < 4; row++) for (let lot = 0; lot < 4; lot++) {
-  const centre = (col === 1 || col === 2) && (row === 1 || row === 2);
+for (let col = 0; col < 10; col++) for (let row = 0; row < 10; row++) for (let lot = 0; lot < 4; lot++) {
+  const centre = col >= 3 && col <= 6 && row >= 3 && row <= 6;
   const id = centre ? TALL[(tall++ * 3) % TALL.length] : LOW[(low++ * 4) % LOW.length];
   const [fw, fd] = FOOT[id], scale = Math.min(130, 200 / Math.max(fw, fd));
   const cx = at(LINES[col] + 1) + 120 + (lot % 2) * 240, cy = at(LINES[row] + 1) + 120 + (lot > 1 ? 240 : 0);
