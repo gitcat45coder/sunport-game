@@ -44,16 +44,18 @@ async function loadModels() {
 }
 
 export async function buildMap(scene) {
-  block(scene, [-3000, -3000, 9000, 9000], 10, -12, COLORS.water);
+  block(scene, [-4000, -4000, 15000, 15000], 10, -12, COLORS.water);
   block(scene, MAP.land, 20, -4, COLORS.sand);
   block(scene, MAP.grass, 4, -1, "#b9b6b0");
   const models = await loadModels();
+  // Note where every copy goes, then draw each model once for all its copies
+  const spots = {}, dummy = new THREE.Object3D();
   const put = (name, x, y, z, scale, turn = 0) => {
-    const m = models[name].clone();
-    m.position.set(x, y, z); m.scale.setScalar(scale); m.rotation.y = turn;
-    scene.add(m);
+    dummy.position.set(x, y, z); dummy.scale.setScalar(scale); dummy.rotation.y = turn;
+    dummy.updateMatrix();
+    (spots[name] ??= []).push(dummy.matrix.clone());
   };
-  for (let i = 0; i < 21; i++) for (let j = 0; j < 21; j++) {
+  for (let i = 0; i < 51; i++) for (let j = 0; j < 51; j++) {
     const alongX = LINES.includes(j), alongY = LINES.includes(i);
     if (!alongX && !alongY) continue;
     const crossing = (alongX && (LINES.includes(i - 1) || LINES.includes(i + 1))) ||
@@ -61,11 +63,20 @@ export async function buildMap(scene) {
     const name = alongX && alongY ? "road_crossroad" : crossing ? "road_crossing" : "road_straight";
     put(name, ORIGIN + (i + 0.5) * TILE, -1, ORIGIN + (j + 0.5) * TILE, TILE, alongY && !alongX ? Math.PI / 2 : 0);
   }
-  for (const x of LINES.slice(0, 4)) for (const y of LINES.slice(0, 4))
+  for (const x of LINES.slice(0, 10)) for (const y of LINES.slice(0, 10))
     for (const [dx, dy, turn] of [[1.1, 1.1, Math.PI / 2], [4.9, 4.9, -Math.PI / 2]])
       put("light_curved", ORIGIN + (x + dx) * TILE, 0, ORIGIN + (y + dy) * TILE, 140, turn);
   for (const { name, model, box: [x, y, w, d], scale, turn } of MAP.buildings) {
     put(model, x + w / 2, 0, y + d / 2, scale, turn);
     if (name) label(scene, name, x + w / 2, 110, turn ? y - 10 : y + d + 10);
+  }
+  for (const [name, list] of Object.entries(spots)) {
+    models[name].updateMatrixWorld(true);
+    models[name].traverse(part => {
+      if (!part.isMesh) return;
+      const copies = new THREE.InstancedMesh(part.geometry, part.material, list.length);
+      list.forEach((m, i) => copies.setMatrixAt(i, m.clone().multiply(part.matrixWorld)));
+      scene.add(copies);
+    });
   }
 }
