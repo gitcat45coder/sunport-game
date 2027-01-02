@@ -1,20 +1,27 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { COLORS } from "../config.js";
-import { MAP, TILE, ORIGIN, LINES } from "../../data/map.js";
+import { MAP } from "../../data/map.js";
+export { isFree } from "../../data/map.js";
 
-const inside = (x, y, r, [bx, by, bw, bh]) => x - r >= bx && y - r >= by && x + r <= bx + bw && y + r <= by + bh;
-const touches = (x, y, r, [bx, by, bw, bh]) =>
-  Math.hypot(x - Math.max(bx, Math.min(x, bx + bw)), y - Math.max(by, Math.min(y, by + bh))) < r;
+const paint = color => new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide });
 
-// Walkable means on land (not water) and clear of every building
-export const isFree = (x, y, r) => inside(x, y, r, MAP.land) && !MAP.buildings.some(b => touches(x, y, r, b.box));
-
-// A map rectangle becomes a block: map x stays x, map y becomes z
-function block(scene, [x, y, w, d], height, top, color) {
-  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, height, d), new THREE.MeshLambertMaterial({ color }));
-  mesh.position.set(x + w / 2, top - height / 2, y + d / 2);
-  scene.add(mesh);
+// A flat strip following a line, optionally dashed
+function ribbon(scene, points, width, y, color, dashed) {
+  const v = [];
+  points.forEach(([bx, by], i) => {
+    if (!i || (dashed && i % 2)) return;
+    const [ax, ay] = points[i - 1], len = Math.hypot(bx - ax, by - ay) || 1;
+    const ux = (bx - ax) / len, uy = (by - ay) / len, nx = -uy * width / 2, ny = ux * width / 2;
+    const e = dashed ? 0 : width * 0.2; // overlap the pieces so bends have no gaps
+    const x0 = ax - ux * e, y0 = ay - uy * e, x1 = bx + ux * e, y1 = by + uy * e;
+    v.push(x0 + nx, y, y0 + ny, x1 + nx, y, y1 + ny, x1 - nx, y, y1 - ny,
+           x0 + nx, y, y0 + ny, x1 - nx, y, y1 - ny, x0 - nx, y, y0 - ny);
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(v, 3));
+  g.setAttribute("normal", new THREE.Float32BufferAttribute(v.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
+  scene.add(new THREE.Mesh(g, paint(color)));
 }
 
 function label(scene, text, x, y, z) {
@@ -30,53 +37,59 @@ function label(scene, text, x, y, z) {
 
 async function loadModels() {
   const data = await (await fetch(new URL("./models.json", import.meta.url))).json();
-  const manager = new THREE.LoadingManager();
-  // The building models share one colour texture, stored alongside them
-  manager.setURLModifier(url => url.endsWith("colormap.png") ? "data:image/png;base64," + data.colormap : url);
-  const loader = new GLTFLoader(manager), models = {};
-  await Promise.all(Object.keys(data).filter(n => n !== "colormap").map(async name => {
-    const bytes = Uint8Array.from(atob(data[name]), c => c.charCodeAt(0));
-    models[name] = (await loader.parseAsync(bytes.buffer, "")).scene;
-    // Some files place the model away from its centre, so move it back
-    models[name].getObjectByName(name)?.position.set(0, 0, 0);
+  const loaders = {}, models = {};
+  // Each model pack has its own colour texture
+  const loader = tex => loaders[tex] ??= new GLTFLoader(new THREE.LoadingManager().setURLModifier(
+    url => url.endsWith("colormap.png") ? "data:image/png;base64," + data.tex[tex] : url));
+  await Promise.all(Object.entries(data.models).map(async ([name, { t, d }]) => {
+    const bytes = Uint8Array.from(atob(d), c => c.charCodeAt(0));
+    const root = (await loader(t).parseAsync(bytes.buffer, "")).scene;
+    root.getObjectByName(name.split("/").pop())?.position.set(0, 0, 0);
+    root.updateMatrixWorld(true);
+    root.traverse(o => { if (o.isMesh) o.material.metalness = 0; }); // otherwise trees look black
+    models[name] = root;
   }));
   return models;
 }
 
 export async function buildMap(scene) {
-  block(scene, [-4000, -4000, 15000, 15000], 10, -12, COLORS.water);
-  block(scene, MAP.land, 20, -4, COLORS.sand);
-  block(scene, MAP.grass, 4, -1, "#b9b6b0");
-  const models = await loadModels();
-  // Note where every copy goes, then draw each model once for all its copies
-  const spots = {}, dummy = new THREE.Object3D();
-  const put = (name, x, y, z, scale, turn = 0) => {
-    dummy.position.set(x, y, z); dummy.scale.setScalar(scale); dummy.rotation.y = turn;
-    dummy.updateMatrix();
-    (spots[name] ??= []).push(dummy.matrix.clone());
+  const sea = new THREE.Mesh(new THREE.PlaneGeometry(30000, 30000), paint(COLORS.water));
+  sea.rotation.x = -Math.PI / 2; sea.position.set(MAP.width / 2, -12, MAP.height / 2);
+  scene.add(sea);
+  MAP.land.forEach((poly, i) => {
+    const shape = new THREE.Shape(poly.map(p => new THREE.Vector2(...p)));
+    const ground = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: 14, bevelEnabled: false }),
+      paint(i === 1 ? COLORS.sand : COLORS.grass));
+    ground.rotation.x = Math.PI / 2; ground.position.y = -0.5;
+    scene.add(ground);
+    ribbon(scene, [...poly, poly[0]], 60, -0.2, COLORS.sand);
+  });
+  MAP.canals.forEach(c => ribbon(scene, c, 90, 0, COLORS.water));
+  for (const q of MAP.roads) {
+    ribbon(scene, q.points, q.width + 40, 0.4, "#cfc9bc");
+  }
+  for (const q of MAP.roads) {
+    ribbon(scene, q.points, q.width, 1, COLORS.road);
+    ribbon(scene, q.points, 4, 1.4, COLORS.line, true);
+  }
+
+  const models = await loadModels(), spots = new Map(), dummy = new THREE.Object3D();
+  // Copies are grouped by area, so areas out of view are not drawn
+  const put = (name, x, y, z, scale, turn) => {
+    dummy.position.set(x, y, z); dummy.scale.setScalar(scale); dummy.rotation.y = turn; dummy.updateMatrix();
+    const key = `${name}|${Math.floor(x / 1500)}|${Math.floor(z / 1500)}`;
+    if (!spots.has(key)) spots.set(key, { name, list: [] });
+    spots.get(key).list.push(dummy.matrix.clone());
   };
-  for (let i = 0; i < 51; i++) for (let j = 0; j < 51; j++) {
-    const alongX = LINES.includes(j), alongY = LINES.includes(i);
-    if (!alongX && !alongY) continue;
-    const crossing = (alongX && (LINES.includes(i - 1) || LINES.includes(i + 1))) ||
-      (alongY && (LINES.includes(j - 1) || LINES.includes(j + 1)));
-    const name = alongX && alongY ? "road_crossroad" : crossing ? "road_crossing" : "road_straight";
-    put(name, ORIGIN + (i + 0.5) * TILE, -1, ORIGIN + (j + 0.5) * TILE, TILE, alongY && !alongX ? Math.PI / 2 : 0);
+  for (const b of MAP.buildings) {
+    put(b.model, b.x, 0, b.y, b.scale, b.turn);
+    if (b.name) label(scene, b.name, b.x, 150, b.y);
   }
-  for (const x of LINES.slice(0, 10)) for (const y of LINES.slice(0, 10))
-    for (const [dx, dy, turn] of [[1.1, 1.1, Math.PI / 2], [4.9, 4.9, -Math.PI / 2]])
-      put("light_curved", ORIGIN + (x + dx) * TILE, 0, ORIGIN + (y + dy) * TILE, 140, turn);
-  for (const { name, model, box: [x, y, w, d], scale, turn } of MAP.buildings) {
-    put(model, x + w / 2, 0, y + d / 2, scale, turn);
-    if (name) label(scene, name, x + w / 2, 110, turn ? y - 10 : y + d + 10);
-  }
-  for (const [name, list] of Object.entries(spots)) {
-    models[name].updateMatrixWorld(true);
-    models[name].traverse(part => {
-      if (!part.isMesh) return;
-      const copies = new THREE.InstancedMesh(part.geometry, part.material, list.length);
-      list.forEach((m, i) => copies.setMatrixAt(i, m.clone().multiply(part.matrixWorld)));
-      scene.add(copies);
-    });
-  }
+  for (const p of MAP.props) put(p.model, p.x, p.water ? -12 : 0, p.y, p.scale, p.turn);
+  for (const { name, list } of spots.values()) models[name].traverse(part => {
+    if (!part.isMesh) return;
+    const copies = new THREE.InstancedMesh(part.geometry, part.material, list.length);
+    list.forEach((m, i) => copies.setMatrixAt(i, m.clone().multiply(part.matrixWorld)));
+    scene.add(copies);
+  });
 }
